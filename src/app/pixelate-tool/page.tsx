@@ -1,39 +1,40 @@
 ﻿import type { Metadata } from "next";
 import { generateMetadata } from "@/lib/metadata";
-import { StubToolPage } from "@/components/common/StubToolPage";
+import { PixelateTool } from "@/components/tools/PixelateTool";
+import { Breadcrumb } from "@/components/layout/Breadcrumb";
+import { SchemaMarkup } from "@/components/common/SchemaMarkup";
+import { toolPageSchemas } from "@/lib/schema";
+import { FAQSection } from "@/components/home/FAQSection";
 
 export const metadata: Metadata = generateMetadata({
-  title: "Pixelate Tool — Free Online Tool | PixelForge",
-  description: "Apply pixelation effect to entire images or blur specific regions.",
+  title: "Free Image Pixelator — Pixelate & Blur Parts of an Image",
+  description: "Pixelate or blur faces, text, and sensitive areas in your photos online for free. Just drag over the area you want to hide. Works completely in your browser.",
   path: "/pixelate-tool",
+  keywords: ["pixelate image", "blur photo", "censor image", "hide face in photo", "pixelate text"],
 });
 
-export default function Page() {
+const FAQS = [
+  { question: "How do I pixelate part of an image?", answer: "Upload your image, choose 'Pixelate' or 'Blur' mode, and simply click and drag your mouse (or finger on mobile) over the area you want to hide." },
+  { question: "Is this secure for sensitive documents?", answer: "Yes! 100% of the processing happens locally in your web browser. Your images are never uploaded to our servers." },
+  { question: "Can I blur multiple areas?", answer: "Yes, you can draw as many rectangles as you need. You can also mix both pixelate and blur effects on the same image." },
+];
+
+const SCHEMAS = toolPageSchemas("Free Image Pixelator", "Pixelate or blur sensitive areas of your photos.", "/pixelate-tool",
+  [{ name: "Home", url: "/" }, { name: "Tools", url: "/tools" }, { name: "Pixelate Tool", url: "/pixelate-tool" }], FAQS);
+
+export default function PixelateToolPage() {
   return (
-    <StubToolPage
-      toolName="Pixelate Tool"
-      toolSlug="pixelate-tool"
-      description="Apply pixelation effect to entire images or blur specific regions."
-      longDescription="PixelForge's Pixelate Tool works entirely in your browser — no uploads, no registration, and no software to install. Fast, private, and completely free."
-      features={[
-        "Works 100% in your browser",
-        "No file uploads to any server",
-        "Free with no registration required",
-        "Supports PNG, JPG, WEBP, GIF and more",
-        "Download results instantly",
-      ]}
-      faqs={[
-        { question: "Is Pixelate Tool free?", answer: "Yes, completely free with no limits." },
-        { question: "Are my images uploaded to a server?", answer: "No. All processing happens locally in your browser." },
-        { question: "What formats are supported?", answer: "PNG, JPG, JPEG, WEBP, GIF, BMP, SVG, and AVIF." },
-      ]}
-      relatedTools={[
-        { name: "Image Resizer", slug: "image-resizer" },
-        { name: "Image Compressor", slug: "image-compressor" },
-        { name: "Image Converter", slug: "image-converter" },
-        { name: "Photo Editor", slug: "photo-editor" },
-        { name: "Background Remover", slug: "background-remover" },
-      ]}
-    />
+    <article className="min-h-screen pt-20">
+      <SchemaMarkup schema={SCHEMAS} />
+      <header className="container-px py-8 border-b border-white/5">
+        <Breadcrumb items={[{ label: "Tools", href: "/tools" }, { label: "Pixelate Tool" }]} />
+        <div className="mt-4">
+          <h1 className="text-3xl md:text-4xl font-bold text-white mb-3">Image Pixelator & Blur</h1>
+          <p className="text-zinc-400 text-lg max-w-2xl">Censor faces, license plates, documents or any sensitive areas. Just drag over the image to pixelate or blur it instantly. 100% private processing.</p>
+        </div>
+      </header>
+      <div className="container-px py-8"><PixelateTool /></div>
+      <div className="container-px pb-12"><FAQSection faqs={FAQS} /></div>
+    </article>
   );
 }
