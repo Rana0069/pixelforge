@@ -124,6 +124,8 @@ export function generateStaticParams() {
   return Object.keys(BLOG_POSTS).map((slug) => ({ slug }));
 }
 
+export const dynamicParams = false;
+
 export default async function BlogPostPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
   const post = BLOG_POSTS[slug];
