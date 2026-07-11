@@ -8,6 +8,13 @@ const nextConfig: NextConfig = {
   },
   compress: true,
   poweredByHeader: false,
+  // Turbopack config (dev) — empty means default behavior
+  turbopack: {},
+  // Allow WASM files from @imgly/background-removal (production build)
+  webpack(config) {
+    config.experiments = { ...config.experiments, asyncWebAssembly: true };
+    return config;
+  },
   async headers() {
     return [
       {
@@ -21,6 +28,9 @@ const nextConfig: NextConfig = {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
           },
+          // Required for SharedArrayBuffer used by the WASM AI model
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          { key: "Cross-Origin-Embedder-Policy", value: "require-corp" },
         ],
       },
     ];
