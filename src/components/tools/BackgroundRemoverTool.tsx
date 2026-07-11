@@ -56,14 +56,14 @@ export function BackgroundRemoverTool() {
       setStageMsg("Removing background with AI…");
 
       const blob = await removeBg(file, {
-        publicPath: "https://unpkg.com/@imgly/background-removal@1.7.0/dist/",
-        progress: (key, current, total) => {
+
+        progress: (key: string, current: number, total: number) => {
           if (total > 0) {
             const pct = Math.round((current / total) * 100);
             setStageMsg(`Processing: ${pct}%`);
           }
         },
-        model: "medium",
+        model: "small",
         output: {
           format: "image/png",
           quality: 1,
