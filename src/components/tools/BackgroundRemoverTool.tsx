@@ -63,7 +63,7 @@ export function BackgroundRemoverTool() {
             setStageMsg(`Processing: ${pct}%`);
           }
         },
-        model: "small",
+        model: "isnet_fp16",
         output: {
           format: "image/png",
           quality: 1,
