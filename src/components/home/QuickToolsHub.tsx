@@ -3,6 +3,7 @@
 import { useState, useCallback, lazy, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useDropzone } from "react-dropzone";
+import { SharedImageProvider, useSharedImage } from "@/context/SharedImageContext";
 import {
   Upload,
   Sparkles,
@@ -163,16 +164,26 @@ function ToolLoader() {
 }
 
 export function QuickToolsHub() {
+  return (
+    <SharedImageProvider>
+      <QuickToolsHubInner />
+    </SharedImageProvider>
+  );
+}
+
+function QuickToolsHubInner() {
   const [activeTool, setActiveTool] = useState<ToolId | null>(null);
   const [isDragActive, setIsDragActive] = useState(false);
+  const { setSharedFile } = useSharedImage();
 
   const onDrop = useCallback(
     (files: File[]) => {
       if (files.length > 0) {
-        // Store the file in sessionStorage so individual tool components can pick it up
+        // Store the file in shared context so tools can pick it up
         const url = URL.createObjectURL(files[0]);
         sessionStorage.setItem("pf-upload-url", url);
         sessionStorage.setItem("pf-upload-name", files[0].name);
+        setSharedFile(files[0]);
 
         // If no tool selected yet, default to resize
         if (!activeTool) {
@@ -180,7 +191,7 @@ export function QuickToolsHub() {
         }
       }
     },
-    [activeTool]
+    [activeTool, setSharedFile]
   );
 
   const { getRootProps, getInputProps } = useDropzone({

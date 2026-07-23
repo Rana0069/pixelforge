@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useState, useEffect, useRef } from "react";
 import { useDropzone, FileRejection } from "react-dropzone";
 import { motion, AnimatePresence } from "framer-motion";
 import { Upload, Image as ImageIcon, X, FileImage } from "lucide-react";
 import { cn, formatBytes } from "@/lib/utils";
+import { useSharedImage } from "@/context/SharedImageContext";
 
 interface ImageDropzoneProps {
   onFileAccepted: (file: File) => void;
@@ -39,6 +40,22 @@ export function ImageDropzone({
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ name: string; size: number; url: string } | null>(null);
 
+  // ─── Shared image context: persist file across tool switches ───
+  // useSharedImage is safe to call even outside a provider (returns defaults)
+  const shared = useSharedImage();
+  const didAutoLoad = useRef(false);
+
+  // On mount, if a shared file exists, auto-load it into this tool
+  useEffect(() => {
+    if (shared.sharedFile && !didAutoLoad.current && !preview) {
+      didAutoLoad.current = true;
+      const file = shared.sharedFile;
+      const url = URL.createObjectURL(file);
+      setPreview({ name: file.name, size: file.size, url });
+      onFileAccepted(file);
+    }
+  }, [shared.sharedFile, onFileAccepted, preview]);
+
   const onDrop = useCallback(
     (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
       setError(null);
@@ -56,9 +73,14 @@ export function ImageDropzone({
         const url = URL.createObjectURL(file);
         setPreview({ name: file.name, size: file.size, url });
         onFileAccepted(file);
+
+        // Store in shared context so other tools can use it when switching
+        if (shared.setSharedFile) {
+          shared.setSharedFile(file);
+        }
       }
     },
-    [onFileAccepted, multiple, onMultipleFiles]
+    [onFileAccepted, multiple, onMultipleFiles, shared]
   );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
