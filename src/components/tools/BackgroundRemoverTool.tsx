@@ -12,10 +12,13 @@ import {
   CheckCircle2,
   Zap,
   AlertCircle,
+  Cloud,
+  Monitor,
 } from "lucide-react";
 import { downloadBlob } from "@/lib/utils";
 
 type Stage = "idle" | "processing" | "done" | "error";
+type ProcessingMode = "api" | "browser";
 
 const BG_PRESETS = [
   { label: "Transparent", value: "transparent" },
@@ -31,88 +34,96 @@ const BG_PRESETS = [
   { label: "Custom", value: "custom" },
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SPEED OPTIMIZATION 1: Aggressive downscale before AI inference
-// The ONNX model internally rescales to 1024×1024 anyway, so feeding it
-// anything bigger than ~1024px is pure waste. This alone gives 4-10x speedup.
-// ─────────────────────────────────────────────────────────────────────────────
-const FAST_MAX_DIMENSION = 1024;
+// ─── Browser fallback: downscale for faster WASM inference ───
+const FAST_MAX_DIM = 1024;
 
 function downscaleImage(file: File | Blob, maxDim: number): Promise<Blob> {
   return new Promise((resolve) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
-
     img.onload = () => {
       URL.revokeObjectURL(url);
       const { naturalWidth: w, naturalHeight: h } = img;
-
-      if (w <= maxDim && h <= maxDim) {
-        resolve(file);
-        return;
-      }
-
+      if (w <= maxDim && h <= maxDim) { resolve(file); return; }
       const scale = maxDim / Math.max(w, h);
-      const nw = Math.round(w * scale);
-      const nh = Math.round(h * scale);
-
       const canvas = document.createElement("canvas");
-      canvas.width = nw;
-      canvas.height = nh;
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
       const ctx = canvas.getContext("2d")!;
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(img, 0, 0, nw, nh);
-
-      canvas.toBlob(
-        (blob) => resolve(blob || file),
-        "image/png",
-        1
-      );
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob((blob) => resolve(blob || file), "image/png", 1);
     };
-
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(file);
-    };
-
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(file); };
     img.src = url;
   });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SPEED OPTIMIZATION 2: Preload + cache the AI module at module level.
-// The dynamic import() is resolved once and cached by the JS runtime.
-// ─────────────────────────────────────────────────────────────────────────────
-let _bgRemovalModule: typeof import("@imgly/background-removal") | null = null;
+// ─── Module-level cache for browser-based removal ───
+let _bgModule: typeof import("@imgly/background-removal") | null = null;
 let _preloadPromise: Promise<void> | null = null;
 
 async function getModule() {
-  if (!_bgRemovalModule) {
-    _bgRemovalModule = await import("@imgly/background-removal");
-  }
-  return _bgRemovalModule;
+  if (!_bgModule) _bgModule = await import("@imgly/background-removal");
+  return _bgModule;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SPEED OPTIMIZATION 3: Eagerly preload model weights in background.
-// The first call downloads ~15 MB of WASM + ONNX; subsequent calls are instant.
-// ─────────────────────────────────────────────────────────────────────────────
 function startPreload() {
   if (_preloadPromise) return _preloadPromise;
   _preloadPromise = (async () => {
     try {
       const mod = await getModule();
-      await mod.preload({
-        model: "isnet_quint8",   // smallest & fastest model
-        device: "gpu",           // try WebGPU, falls back to CPU
-        proxyToWorker: true,     // download in worker thread
-      });
-    } catch {
-      // Preload is best-effort; the actual call will retry anyway
-    }
+      await mod.preload({ model: "isnet_quint8", device: "gpu", proxyToWorker: true });
+    } catch { /* best-effort */ }
   })();
   return _preloadPromise;
+}
+
+// ─── Server API removal (fast, precise — like remove.bg) ───
+async function removeViaApi(file: File): Promise<Blob | null> {
+  try {
+    const formData = new FormData();
+    formData.append("image", file);
+
+    const res = await fetch("/api/remove-bg", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!res.ok) return null; // Fall back to browser
+
+    const blob = await res.blob();
+    return blob.size > 0 ? blob : null;
+  } catch {
+    return null; // Network error → fall back
+  }
+}
+
+// ─── Browser-based removal (unlimited, private, slower) ───
+async function removeViaBrowser(
+  file: File | Blob,
+  onProgress: (pct: number) => void
+): Promise<Blob> {
+  const optimized = await downscaleImage(file, FAST_MAX_DIM);
+  onProgress(15);
+
+  const mod = await getModule();
+  onProgress(25);
+
+  const blob = await mod.removeBackground(optimized, {
+    device: "gpu",
+    model: "isnet_quint8",
+    proxyToWorker: true,
+    progress: (_key: string, current: number, total: number) => {
+      if (total > 0) {
+        onProgress(Math.min(95, 25 + Math.round((current / total) * 70)));
+      }
+    },
+    output: { format: "image/png", quality: 0.9 },
+  });
+
+  return blob;
 }
 
 export function BackgroundRemoverTool() {
@@ -127,18 +138,16 @@ export function BackgroundRemoverTool() {
   const [customColor, setCustomColor] = useState("#8b5cf6");
   const [compositeUrl, setCompositeUrl] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
+  const [usedMode, setUsedMode] = useState<ProcessingMode | null>(null);
 
   const prevImgUrlRef = useRef<string | null>(null);
   const prevOutputUrlRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const startTimeRef = useRef<number>(0);
+  const startTimeRef = useRef(0);
 
-  // ─── Preload model weights the moment this component mounts ───
-  useEffect(() => {
-    startPreload();
-  }, []);
+  // Preload browser model in background on mount
+  useEffect(() => { startPreload(); }, []);
 
-  // ─── Live elapsed timer during processing ───
   const startTimer = useCallback(() => {
     startTimeRef.current = performance.now();
     setElapsed(0);
@@ -148,17 +157,13 @@ export function BackgroundRemoverTool() {
   }, []);
 
   const stopTimer = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+    if (timerRef.current) { clearInterval(timerRef.current); timerRef.current = null; }
     setElapsed(Math.round((performance.now() - startTimeRef.current) / 100) / 10);
   }, []);
 
   const handleFile = useCallback((f: File) => {
     if (prevImgUrlRef.current) URL.revokeObjectURL(prevImgUrlRef.current);
     if (prevOutputUrlRef.current) URL.revokeObjectURL(prevOutputUrlRef.current);
-
     setFile(f);
     setOutputBlob(null);
     setOutputUrl(null);
@@ -166,81 +171,68 @@ export function BackgroundRemoverTool() {
     setStage("idle");
     setProgressPct(0);
     setElapsed(null);
-
+    setUsedMode(null);
     const url = URL.createObjectURL(f);
     prevImgUrlRef.current = url;
     setImgUrl(url);
-
-    // Begin preloading immediately when the user uploads
     startPreload();
   }, []);
 
-  const applyBackground = useCallback(
-    async (transparentUrl: string, bg: string) => {
-      const img = new Image();
-      img.src = transparentUrl;
-      await new Promise((r) => (img.onload = r));
+  const applyBackground = useCallback(async (transparentUrl: string, bg: string) => {
+    const img = new Image();
+    img.src = transparentUrl;
+    await new Promise((r) => (img.onload = r));
+    if (bg === "transparent") { setCompositeUrl(transparentUrl); return; }
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    setCompositeUrl(canvas.toDataURL("image/jpeg", 0.92));
+  }, []);
 
-      if (bg === "transparent") {
-        setCompositeUrl(transparentUrl);
-        return;
-      }
-
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0);
-      setCompositeUrl(canvas.toDataURL("image/jpeg", 0.92));
-    },
-    []
-  );
-
-  // ─── The core removal function, maximally optimized ───
+  // ─── Main removal: API first → browser fallback ───
   const removeBackground = async () => {
     if (!file) return;
 
     setStage("processing");
-    setStageMsg("Preparing…");
-    setProgressPct(5);
+    setProgressPct(10);
     startTimer();
 
+    // STEP 1: Try the fast server API (like remove.bg)
+    setStageMsg("⚡ Removing background (server AI)…");
+    setProgressPct(30);
+    const apiResult = await removeViaApi(file);
+
+    if (apiResult) {
+      // API succeeded — fast path!
+      setProgressPct(100);
+      stopTimer();
+      setUsedMode("api");
+      setOutputBlob(apiResult);
+
+      if (prevOutputUrlRef.current) URL.revokeObjectURL(prevOutputUrlRef.current);
+      const url = URL.createObjectURL(apiResult);
+      prevOutputUrlRef.current = url;
+      setOutputUrl(url);
+      setStage("done");
+      await applyBackground(url, selectedBg === "custom" ? customColor : selectedBg);
+      return;
+    }
+
+    // STEP 2: API unavailable → fall back to browser-based
+    setStageMsg("Processing in browser…");
+    setUsedMode("browser");
+
     try {
-      // SPEED: Downscale to 1024px max — the ONNX model rescales internally anyway
-      setStageMsg("Optimizing image…");
-      const optimized = await downscaleImage(file, FAST_MAX_DIMENSION);
-      setProgressPct(15);
-
-      // SPEED: Module is already preloaded & cached
-      setStageMsg("Loading AI engine…");
-      const mod = await getModule();
-      setProgressPct(25);
-
-      setStageMsg("Removing background…");
-
-      // SPEED OPTIMIZATION 4: Use every fast option available
-      //   • device: "gpu"         → WebGPU hardware accel (falls back to WASM CPU)
-      //   • model: "isnet_quint8" → 8-bit quantized, 4x smaller, 3x faster
-      //   • proxyToWorker: true   → Runs in Web Worker, doesn't freeze UI
-      //   • output format: webp   → Faster encoding than PNG
-      const blob = await mod.removeBackground(optimized, {
-        device: "gpu",
-        model: "isnet_quint8",
-        proxyToWorker: true,
-        progress: (_key: string, current: number, total: number) => {
-          if (total > 0) {
-            const pct = Math.min(95, 25 + Math.round((current / total) * 70));
-            setProgressPct(pct);
-          }
-        },
-        output: {
-          format: "image/webp",
-          quality: 0.9,
-        },
+      const blob = await removeViaBrowser(file, (pct) => {
+        setProgressPct(pct);
+        if (pct < 25) setStageMsg("Optimizing image…");
+        else if (pct < 50) setStageMsg("Loading AI model…");
+        else setStageMsg("Removing background…");
       });
 
       setProgressPct(100);
@@ -250,59 +242,25 @@ export function BackgroundRemoverTool() {
       if (prevOutputUrlRef.current) URL.revokeObjectURL(prevOutputUrlRef.current);
       const url = URL.createObjectURL(blob);
       prevOutputUrlRef.current = url;
-
       setOutputUrl(url);
       setStage("done");
-
-      await applyBackground(
-        url,
-        selectedBg === "custom" ? customColor : selectedBg
-      );
+      await applyBackground(url, selectedBg === "custom" ? customColor : selectedBg);
     } catch (err) {
       console.error("BG removal error:", err);
-
-      // Fallback: CPU + default model
-      try {
-        setStageMsg("Retrying (CPU fallback)…");
-        const mod = await getModule();
-        const fallbackBlob = await mod.removeBackground(file, {
-          device: "cpu",
-          model: "isnet_quint8",
-          output: { format: "image/png", quality: 0.9 },
-        });
-
-        stopTimer();
-        setOutputBlob(fallbackBlob);
-        const url = URL.createObjectURL(fallbackBlob);
-        setOutputUrl(url);
-        setStage("done");
-        await applyBackground(
-          url,
-          selectedBg === "custom" ? customColor : selectedBg
-        );
-      } catch (fallbackErr) {
-        console.error("BG removal fallback error:", fallbackErr);
-        stopTimer();
-        setStageMsg(
-          "Error removing background. Try a smaller image or different format."
-        );
-        setStage("error");
-      }
+      stopTimer();
+      setStageMsg("Error removing background. Try a different image.");
+      setStage("error");
     }
   };
 
   const handleBgChange = async (val: string) => {
     setSelectedBg(val);
-    if (outputUrl && val !== "custom") {
-      await applyBackground(outputUrl, val);
-    }
+    if (outputUrl && val !== "custom") await applyBackground(outputUrl, val);
   };
 
   const handleCustomColor = async (val: string) => {
     setCustomColor(val);
-    if (outputUrl) {
-      await applyBackground(outputUrl, val);
-    }
+    if (outputUrl) await applyBackground(outputUrl, val);
   };
 
   const download = () => {
@@ -310,14 +268,9 @@ export function BackgroundRemoverTool() {
     if (selectedBg === "transparent" && outputBlob) {
       downloadBlob(outputBlob, "pixelforge-no-bg.png");
     } else {
-      fetch(compositeUrl)
-        .then((r) => r.blob())
-        .then((b) =>
-          downloadBlob(
-            b,
-            `pixelforge-no-bg.${selectedBg === "transparent" ? "png" : "jpg"}`
-          )
-        );
+      fetch(compositeUrl).then((r) => r.blob()).then((b) =>
+        downloadBlob(b, `pixelforge-no-bg.${selectedBg === "transparent" ? "png" : "jpg"}`)
+      );
     }
   };
 
@@ -327,7 +280,6 @@ export function BackgroundRemoverTool() {
     prevImgUrlRef.current = null;
     prevOutputUrlRef.current = null;
     if (timerRef.current) clearInterval(timerRef.current);
-
     setFile(null);
     setImgUrl(null);
     setOutputBlob(null);
@@ -337,6 +289,7 @@ export function BackgroundRemoverTool() {
     setStageMsg("");
     setProgressPct(0);
     setElapsed(null);
+    setUsedMode(null);
   };
 
   const isProcessing = stage === "processing";
@@ -344,15 +297,12 @@ export function BackgroundRemoverTool() {
   return (
     <div className="space-y-6">
       {!file ? (
-        <ImageDropzone
-          onFileAccepted={handleFile}
-          label="Upload an image to remove its background instantly"
-        />
+        <ImageDropzone onFileAccepted={handleFile} label="Upload an image to remove its background instantly" />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
           {/* ─── Sidebar Controls ─── */}
           <div className="lg:col-span-1 space-y-4">
-            {/* Background picker — only show after processing */}
+            {/* Background picker — after done */}
             {stage === "done" && (
               <div className="glass-card rounded-2xl p-4">
                 <h3 className="text-white font-semibold mb-3 flex items-center gap-2 text-sm">
@@ -363,11 +313,7 @@ export function BackgroundRemoverTool() {
                   {BG_PRESETS.map((p) => (
                     <button
                       key={p.value}
-                      onClick={() =>
-                        p.value === "custom"
-                          ? setSelectedBg("custom")
-                          : handleBgChange(p.value)
-                      }
+                      onClick={() => p.value === "custom" ? setSelectedBg("custom") : handleBgChange(p.value)}
                       className={`relative py-1.5 px-1 rounded-lg text-[10px] font-medium transition-all border ${
                         selectedBg === p.value
                           ? "border-purple-500 bg-purple-500/20 text-white"
@@ -375,19 +321,11 @@ export function BackgroundRemoverTool() {
                       }`}
                     >
                       {p.value !== "transparent" && p.value !== "custom" && (
-                        <span
-                          className="block w-3 h-3 rounded-full mx-auto mb-1 border border-white/10"
-                          style={{ backgroundColor: p.value }}
-                        />
+                        <span className="block w-3 h-3 rounded-full mx-auto mb-1 border border-white/10" style={{ backgroundColor: p.value }} />
                       )}
                       {p.value === "transparent" && (
-                        <span
-                          className="block w-3 h-3 rounded-full mx-auto mb-1 border border-white/20"
-                          style={{
-                            background:
-                              "repeating-conic-gradient(#888 0% 25%, #ccc 0% 50%) 0/4px 4px",
-                          }}
-                        />
+                        <span className="block w-3 h-3 rounded-full mx-auto mb-1 border border-white/20"
+                          style={{ background: "repeating-conic-gradient(#888 0% 25%, #ccc 0% 50%) 0/4px 4px" }} />
                       )}
                       {p.label}
                     </button>
@@ -395,16 +333,9 @@ export function BackgroundRemoverTool() {
                 </div>
                 {selectedBg === "custom" && (
                   <div className="flex items-center gap-2 mt-2">
-                    <input
-                      type="color"
-                      value={customColor}
-                      onChange={(e) => handleCustomColor(e.target.value)}
-                      className="w-10 h-10 rounded-lg cursor-pointer flex-shrink-0"
-                      aria-label="Custom background color"
-                    />
-                    <span className="text-zinc-400 text-xs font-mono">
-                      {customColor}
-                    </span>
+                    <input type="color" value={customColor} onChange={(e) => handleCustomColor(e.target.value)}
+                      className="w-10 h-10 rounded-lg cursor-pointer flex-shrink-0" aria-label="Custom background color" />
+                    <span className="text-zinc-400 text-xs font-mono">{customColor}</span>
                   </div>
                 )}
               </div>
@@ -420,65 +351,51 @@ export function BackgroundRemoverTool() {
                   className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 disabled:cursor-not-allowed text-white font-semibold transition-all btn-glow shadow-lg shadow-purple-600/30"
                 >
                   {isProcessing ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Processing…
-                    </>
+                    <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</>
                   ) : (
-                    <>
-                      <Zap className="w-4 h-4 text-amber-300" /> Remove
-                      Background — Instant AI
-                    </>
+                    <><Zap className="w-4 h-4 text-amber-300" /> Remove Background — Instant AI</>
                   )}
                 </button>
               )}
 
               {stage === "done" && (
                 <>
-                  <button
-                    onClick={download}
-                    className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold transition-all shadow-lg shadow-green-600/30"
-                  >
+                  <button onClick={download}
+                    className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold transition-all shadow-lg shadow-green-600/30">
                     <Download className="w-4 h-4" />
-                    Download{" "}
-                    {selectedBg === "transparent"
-                      ? "PNG (Transparent)"
-                      : "Image"}
+                    Download {selectedBg === "transparent" ? "PNG (Transparent)" : "Image"}
                   </button>
 
                   {elapsed !== null && (
-                    <div className="flex items-center justify-center gap-2 text-xs text-emerald-400 font-medium py-1">
+                    <div className="flex items-center justify-center gap-2 text-xs font-medium py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
                       <Zap className="w-3.5 h-3.5" />
-                      Completed in {elapsed}s
+                      Done in {elapsed}s
+                      {usedMode === "api" && <span className="text-emerald-500/70">• Server AI</span>}
+                      {usedMode === "browser" && <span className="text-emerald-500/70">• Browser AI</span>}
                     </div>
                   )}
                 </>
               )}
 
-              <button
-                onClick={reset}
-                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white text-sm transition-all border border-white/5"
-              >
+              <button onClick={reset}
+                className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white text-sm transition-all border border-white/5">
                 <RotateCcw className="w-4 h-4" /> Upload New Image
               </button>
             </div>
 
             {/* Info */}
-            <div className="glass-card rounded-xl p-3 text-xs text-zinc-500 space-y-1">
+            <div className="glass-card rounded-xl p-3 text-xs text-zinc-500 space-y-1.5">
               <p className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" />{" "}
-                GPU-accelerated AI in browser
+                <Cloud className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" /> Server AI for max speed &amp; quality
               </p>
               <p className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" />{" "}
-                100% private — zero server uploads
+                <Monitor className="w-3.5 h-3.5 text-purple-400 flex-shrink-0" /> Browser AI fallback (no uploads)
               </p>
               <p className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" />{" "}
-                Model pre-loaded for instant start
+                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" /> Works on people, objects &amp; products
               </p>
               <p className="flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" />{" "}
-                Free &amp; unlimited
+                <CheckCircle2 className="w-3.5 h-3.5 text-green-400 flex-shrink-0" /> Free &amp; unlimited
               </p>
             </div>
           </div>
@@ -499,8 +416,10 @@ export function BackgroundRemoverTool() {
                   </div>
                   <p className="text-white font-semibold mb-1">{stageMsg}</p>
                   <p className="text-zinc-400 text-xs mb-4">
-                    ⚡ GPU + quantized model •{" "}
-                    {elapsed !== null ? `${elapsed}s` : "starting…"}
+                    {usedMode === "browser"
+                      ? "🖥️ Running in browser (no server needed)"
+                      : "⚡ Using server AI for best speed & quality"}
+                    {elapsed !== null && ` • ${elapsed}s`}
                   </p>
                   <div className="w-full bg-white/10 h-2.5 rounded-full overflow-hidden">
                     <motion.div
@@ -518,15 +437,13 @@ export function BackgroundRemoverTool() {
               )}
             </AnimatePresence>
 
-            {/* Error display */}
+            {/* Error */}
             {stage === "error" && (
               <div className="glass-card border-red-500/30 rounded-2xl p-6 text-center text-red-400 space-y-3">
                 <AlertCircle className="w-8 h-8 mx-auto text-red-400" />
                 <p className="font-medium text-white">{stageMsg}</p>
-                <button
-                  onClick={removeBackground}
-                  className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-xl text-xs font-semibold text-white transition-all"
-                >
+                <button onClick={removeBackground}
+                  className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 rounded-xl text-xs font-semibold text-white transition-all">
                   Try Again
                 </button>
               </div>
@@ -534,61 +451,28 @@ export function BackgroundRemoverTool() {
 
             {/* Before / After */}
             {!isProcessing && (
-              <div
-                className={`grid ${
-                  stage === "done"
-                    ? "grid-cols-1 md:grid-cols-2"
-                    : "grid-cols-1"
-                } gap-4`}
-              >
-                {/* Original */}
+              <div className={`grid ${stage === "done" ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"} gap-4`}>
                 <div className="glass-card rounded-2xl overflow-hidden">
-                  <p className="text-xs text-zinc-400 px-4 py-2 border-b border-white/5 font-medium">
-                    Original Image
-                  </p>
+                  <p className="text-xs text-zinc-400 px-4 py-2 border-b border-white/5 font-medium">Original Image</p>
                   <div className="p-2 flex items-center justify-center min-h-[300px]">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={imgUrl!}
-                      alt="Original"
-                      className="max-w-full max-h-[50vh] object-contain rounded-lg"
-                    />
+                    <img src={imgUrl!} alt="Original" className="max-w-full max-h-[50vh] object-contain rounded-lg" />
                   </div>
                 </div>
 
-                {/* Result */}
                 {stage === "done" && compositeUrl && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.97 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="glass-card rounded-2xl overflow-hidden"
-                  >
+                  <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }}
+                    className="glass-card rounded-2xl overflow-hidden">
                     <p className="text-xs text-green-400 px-4 py-2 border-b border-white/5 font-medium flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Background
-                      Removed
-                      {elapsed !== null && (
-                        <span className="ml-auto text-emerald-500 font-mono">
-                          {elapsed}s
-                        </span>
-                      )}
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Background Removed
+                      {elapsed !== null && <span className="ml-auto text-emerald-500 font-mono">{elapsed}s</span>}
                     </p>
-                    <div
-                      className="p-2 flex items-center justify-center min-h-[300px]"
-                      style={
-                        selectedBg === "transparent"
-                          ? {
-                              backgroundImage:
-                                'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\'%3E%3Crect width=\'10\' height=\'10\' fill=\'%23333\'/%3E%3Crect x=\'10\' y=\'10\' width=\'10\' height=\'10\' fill=\'%23333\'/%3E%3Crect x=\'10\' y=\'0\' width=\'10\' height=\'10\' fill=\'%23222\'/%3E%3Crect x=\'0\' y=\'10\' width=\'10\' height=\'10\' fill=\'%23222\'/%3E%3C/svg%3E")',
-                            }
-                          : undefined
-                      }
-                    >
+                    <div className="p-2 flex items-center justify-center min-h-[300px]"
+                      style={selectedBg === "transparent" ? {
+                        backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'20\' height=\'20\'%3E%3Crect width=\'10\' height=\'10\' fill=\'%23333\'/%3E%3Crect x=\'10\' y=\'10\' width=\'10\' height=\'10\' fill=\'%23333\'/%3E%3Crect x=\'10\' y=\'0\' width=\'10\' height=\'10\' fill=\'%23222\'/%3E%3Crect x=\'0\' y=\'10\' width=\'10\' height=\'10\' fill=\'%23222\'/%3E%3C/svg%3E")',
+                      } : undefined}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={compositeUrl}
-                        alt="Background removed"
-                        className="max-w-full max-h-[50vh] object-contain rounded-lg"
-                      />
+                      <img src={compositeUrl} alt="Background removed" className="max-w-full max-h-[50vh] object-contain rounded-lg" />
                     </div>
                   </motion.div>
                 )}
