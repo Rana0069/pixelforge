@@ -36,35 +36,6 @@ export function PixelateTool() {
     img.src = url;
   }, []);
 
-  const redrawCanvas = useCallback(() => {
-    if (!canvasRef.current || !imgRef.current || !imgUrl) return;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d")!;
-    const img = new Image();
-    img.src = imgUrl;
-    img.onload = () => {
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      ctx.drawImage(img, 0, 0);
-
-      // Draw saved regions
-      regions.forEach((r) => applyEffect(ctx, r, img));
-
-      // Draw current rect if drawing
-      if (currentRect && isDrawing) {
-        ctx.fillStyle = "rgba(139, 92, 246, 0.3)";
-        ctx.strokeStyle = "rgba(139, 92, 246, 0.8)";
-        ctx.lineWidth = 2 * (canvas.width / 500); // Scale line width
-        ctx.fillRect(currentRect.x, currentRect.y, currentRect.w, currentRect.h);
-        ctx.strokeRect(currentRect.x, currentRect.y, currentRect.w, currentRect.h);
-      }
-    };
-  }, [imgUrl, regions, currentRect, isDrawing]);
-
-  useEffect(() => {
-    if (imgUrl) redrawCanvas();
-  }, [redrawCanvas, imgUrl]);
-
   const applyEffect = (ctx: CanvasRenderingContext2D, r: Rect & { mode: EditMode; intensity: number }, img: HTMLImageElement) => {
     if (r.w === 0 || r.h === 0) return;
     
@@ -99,6 +70,35 @@ export function PixelateTool() {
       ctx.imageSmoothingEnabled = true;
     }
   };
+
+  const redrawCanvas = useCallback(() => {
+    if (!canvasRef.current || !imgRef.current || !imgUrl) return;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext("2d")!;
+    const img = new Image();
+    img.src = imgUrl;
+    img.onload = () => {
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      ctx.drawImage(img, 0, 0);
+
+      // Draw saved regions
+      regions.forEach((r) => applyEffect(ctx, r, img));
+
+      // Draw current rect if drawing
+      if (currentRect && isDrawing) {
+        ctx.fillStyle = "rgba(139, 92, 246, 0.3)";
+        ctx.strokeStyle = "rgba(139, 92, 246, 0.8)";
+        ctx.lineWidth = 2 * (canvas.width / 500); // Scale line width
+        ctx.fillRect(currentRect.x, currentRect.y, currentRect.w, currentRect.h);
+        ctx.strokeRect(currentRect.x, currentRect.y, currentRect.w, currentRect.h);
+      }
+    };
+  }, [imgUrl, regions, currentRect, isDrawing]);
+
+  useEffect(() => {
+    if (imgUrl) redrawCanvas();
+  }, [redrawCanvas, imgUrl]);
 
   const getEventPos = (e: React.MouseEvent | React.TouchEvent, rect: DOMRect) => {
     let clientX, clientY;
