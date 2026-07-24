@@ -1,6 +1,10 @@
 import type { MetadataRoute } from "next";
 import { ALL_TOOLS } from "@/lib/tools";
 
+// Prevent Vercel ISR writes — generate once at build time only
+export const dynamic = "force-static";
+export const revalidate = false;
+
 const BASE_URL = "https://pixelforge.app";
 
 const BLOG_SLUGS = [
@@ -17,7 +21,9 @@ const BLOG_SLUGS = [
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const now = new Date().toISOString();
+  // Use a fixed date to keep sitemap fully static at build time.
+  // Update this date when you make significant content changes.
+  const now = "2026-07-24T00:00:00.000Z";
 
   const staticPages: MetadataRoute.Sitemap = [
     { url: BASE_URL, lastModified: now, changeFrequency: "daily", priority: 1 },
