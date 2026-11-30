@@ -9,7 +9,7 @@ import { FAQSection } from "@/components/home/FAQSection";
 export const metadata: Metadata = generateMetadata({
   title: "Free Image Compressor — Compress Images Online Without Losing Quality",
   description:
-    "Compress images online for free. Reduce file size with lossy or lossless compression. See before/after comparison. Supports JPG, PNG, WEBP. No uploads required.",
+    "Compress images online for free. Reduce file size with lossy or lossless compression and export as JPG, PNG, WEBP, AVIF, PDF, and more. See before/after comparison. No uploads required.",
   path: "/image-compressor",
   keywords: ["image compressor", "compress image online", "reduce image size", "image optimizer"],
 });

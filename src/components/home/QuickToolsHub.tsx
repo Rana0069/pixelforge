@@ -140,12 +140,12 @@ const TOOLS: ToolDef[] = [
 // ─── Color mapping for Tailwind classes ───
 const COLOR_MAP: Record<string, { border: string; bg: string; text: string; ring: string; glow: string }> = {
   purple: { border: "border-purple-500/40", bg: "bg-purple-500/15", text: "text-purple-400", ring: "ring-purple-500/50", glow: "shadow-purple-500/20" },
-  green:  { border: "border-green-500/40",  bg: "bg-green-500/15",  text: "text-green-400",  ring: "ring-green-500/50",  glow: "shadow-green-500/20" },
-  blue:   { border: "border-blue-500/40",   bg: "bg-blue-500/15",   text: "text-blue-400",   ring: "ring-blue-500/50",   glow: "shadow-blue-500/20" },
-  amber:  { border: "border-amber-500/40",  bg: "bg-amber-500/15",  text: "text-amber-400",  ring: "ring-amber-500/50",  glow: "shadow-amber-500/20" },
-  fuchsia:{ border: "border-fuchsia-500/40", bg: "bg-fuchsia-500/15", text: "text-fuchsia-400", ring: "ring-fuchsia-500/50", glow: "shadow-fuchsia-500/20" },
-  cyan:   { border: "border-cyan-500/40",   bg: "bg-cyan-500/15",   text: "text-cyan-400",   ring: "ring-cyan-500/50",   glow: "shadow-cyan-500/20" },
-  rose:   { border: "border-rose-500/40",   bg: "bg-rose-500/15",   text: "text-rose-400",   ring: "ring-rose-500/50",   glow: "shadow-rose-500/20" },
+  green: { border: "border-green-500/40", bg: "bg-green-500/15", text: "text-green-400", ring: "ring-green-500/50", glow: "shadow-green-500/20" },
+  blue: { border: "border-blue-500/40", bg: "bg-blue-500/15", text: "text-blue-400", ring: "ring-blue-500/50", glow: "shadow-blue-500/20" },
+  amber: { border: "border-amber-500/40", bg: "bg-amber-500/15", text: "text-amber-400", ring: "ring-amber-500/50", glow: "shadow-amber-500/20" },
+  fuchsia: { border: "border-fuchsia-500/40", bg: "bg-fuchsia-500/15", text: "text-fuchsia-400", ring: "ring-fuchsia-500/50", glow: "shadow-fuchsia-500/20" },
+  cyan: { border: "border-cyan-500/40", bg: "bg-cyan-500/15", text: "text-cyan-400", ring: "ring-cyan-500/50", glow: "shadow-cyan-500/20" },
+  rose: { border: "border-rose-500/40", bg: "bg-rose-500/15", text: "text-rose-400", ring: "ring-rose-500/50", glow: "shadow-rose-500/20" },
   orange: { border: "border-orange-500/40", bg: "bg-orange-500/15", text: "text-orange-400", ring: "ring-orange-500/50", glow: "shadow-orange-500/20" },
 };
 
@@ -218,15 +218,15 @@ function QuickToolsHubInner() {
   // ─── Render the active tool component ───
   const renderTool = () => {
     switch (activeTool) {
-      case "resize":      return <ImageResizerTool />;
-      case "compress":    return <ImageCompressorTool />;
-      case "convert":     return <ImageConverterTool />;
-      case "crop":        return <ImageCropperTool />;
-      case "remove-bg":   return <BackgroundRemoverTool />;
-      case "rotate":      return <RotateFlipTool />;
-      case "watermark":   return <WatermarkTool />;
-      case "exif":        return <EXIFRemoverTool />;
-      default:            return null;
+      case "resize": return <ImageResizerTool />;
+      case "compress": return <ImageCompressorTool />;
+      case "convert": return <ImageConverterTool />;
+      case "crop": return <ImageCropperTool />;
+      case "remove-bg": return <BackgroundRemoverTool />;
+      case "rotate": return <RotateFlipTool />;
+      case "watermark": return <WatermarkTool />;
+      case "exif": return <EXIFRemoverTool />;
+      default: return null;
     }
   };
 
@@ -275,11 +275,10 @@ function QuickToolsHubInner() {
             >
               <div
                 {...getRootProps()}
-                className={`relative rounded-2xl border-2 border-dashed p-8 sm:p-10 transition-all cursor-default ${
-                  isDragActive
+                className={`relative rounded-2xl border-2 border-dashed p-8 sm:p-10 transition-all cursor-default ${isDragActive
                     ? "border-purple-400 bg-purple-500/10"
                     : "border-purple-500/20 bg-purple-500/[0.03] hover:border-purple-500/35 hover:bg-purple-500/[0.06]"
-                }`}
+                  }`}
                 aria-label="Drop zone for images"
               >
                 <input {...getInputProps()} />
@@ -381,11 +380,10 @@ function QuickToolsHubInner() {
                   <button
                     key={tool.id}
                     onClick={() => selectTool(tool.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all border ${
-                      isActive
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all border ${isActive
                         ? `${c.border} ${c.bg} text-white`
                         : "border-transparent text-zinc-500 hover:text-zinc-300 hover:bg-white/5"
-                    }`}
+                      }`}
                   >
                     <span className={isActive ? c.text : ""}>{tool.icon}</span>
                     <span className="hidden sm:inline">{tool.label}</span>
